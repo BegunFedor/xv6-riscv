@@ -259,70 +259,84 @@ uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
   return newsz;
 }
 
-// Recursively free page-table pages.
-// All leaf mappings must already have been removed.
-void
+// Recursively free a page table and everything below it: the
+// page-table pages and the physical pages of user memory that the
+// leaf entries point to. The caller must first remove the mappings
+// that do not own their page (trampoline and trapframe).
+static void
 freewalk(pagetable_t pagetable)
 {
   // there are 2^9 = 512 PTEs in a page table.
   for (int i = 0; i < 512; i++) {
     pte_t pte = pagetable[i];
-    if ((pte & PTE_V) && (pte & (PTE_R | PTE_W | PTE_X)) == 0) {
+    if ((pte & PTE_V) == 0)
+      continue;
+    if ((pte & (PTE_R | PTE_W | PTE_X)) == 0) {
       // this PTE points to a lower-level page table.
-      uint64 child = PTE2PA(pte);
-      freewalk((pagetable_t)child);
-      pagetable[i] = 0;
-    } else if (pte & PTE_V) {
-      panic("freewalk: leaf");
+      freewalk((pagetable_t)PTE2PA(pte));
+    } else {
+      // leaf: a page of user memory (it may be a guard page without
+      // PTE_U, it is still ours).
+      kfree((void *)PTE2PA(pte));
     }
+    pagetable[i] = 0;
   }
   kfree((void *)pagetable);
 }
 
-// Free user memory pages,
-// then free page-table pages.
+// Free all user memory of a page table and the page table itself.
+// The user memory is no longer one block [0, sz): the image, the stack
+// and the heap are far apart, so walking the table frees exactly the
+// pages that exist without looking at the holes between them.
 void
-uvmfree(pagetable_t pagetable, uint64 sz)
+uvmfree(pagetable_t pagetable)
 {
-  if (sz > 0)
-    uvmunmap(pagetable, 0, PGROUNDUP(sz) / PGSIZE, 1);
   freewalk(pagetable);
 }
 
-// Given a parent process's page table, copy
-// its memory into a child's page table.
-// Copies both the page table and the
-// physical memory.
-// returns 0 on success, -1 on failure.
-// frees any allocated pages on failure.
-int
-uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
+// Copy the pages that one table of the tree maps. "level" is 2 for the
+// root, 0 for the last level; "va" is the first address that the table
+// covers. Only addresses below "limit" are copied.
+static int
+copytree(pagetable_t old, pagetable_t new, int level, uint64 va, uint64 limit)
 {
-  pte_t *pte;
-  uint64 pa, i;
-  uint flags;
-  char *mem;
+  for (int i = 0; i < 512; i++) {
+    uint64 start = va + ((uint64)i << PXSHIFT(level));
+    pte_t pte = old[i];
 
-  for (i = 0; i < sz; i += PGSIZE) {
-    if ((pte = walk(old, i, 0)) == 0)
-      continue; // page table entry hasn't been allocated
-    if ((*pte & PTE_V) == 0)
-      continue; // physical page hasn't been allocated
-    pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
-    if ((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char *)pa, PGSIZE);
-    if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
+    if (start >= limit)
+      break;
+    if ((pte & PTE_V) == 0)
+      continue; // nothing is mapped here: skip the whole hole
+    if (level > 0) {
+      if (copytree((pagetable_t)PTE2PA(pte), new, level - 1, start, limit) < 0)
+        return -1;
+      continue;
+    }
+
+    char *mem = kalloc();
+    if (mem == 0)
+      return -1;
+    memmove(mem, (char *)PTE2PA(pte), PGSIZE);
+    if (mappages(new, start, PGSIZE, (uint64)mem, PTE_FLAGS(pte)) != 0) {
       kfree(mem);
-      goto err;
+      return -1;
     }
   }
   return 0;
+}
 
-err:
-  uvmunmap(new, 0, i / PGSIZE, 1);
-  return -1;
+// Given a parent process's page table, copy its memory into a child's
+// page table: copies both the page table and the physical memory.
+// Everything below TRAPFRAME is copied; the trampoline and the trapframe
+// are mapped separately for each process.
+// returns 0 on success, -1 on failure.
+// On failure the pages copied so far stay in "new": the caller frees
+// the whole child table with proc_freepagetable().
+int
+uvmcopy(pagetable_t old, pagetable_t new)
+{
+  return copytree(old, new, 2, 0, TRAPFRAME);
 }
 
 // mark a PTE invalid for user access.
@@ -459,8 +473,16 @@ uint64
 vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
 {
   uint64 mem;
+  struct proc *p = myproc();
 
-  if (va >= psz)
+  // Only the heap of the running process is allocated lazily, and only
+  // the part grown by sbrk(): [heap_base, psz). Everything else (holes
+  // between the regions, the guard page, the code) is a real error.
+  // A page table that is not the process's own (exec builds a new one
+  // before switching) has no lazy pages at all.
+  if (pagetable != p->pagetable)
+    return 0;
+  if (va < p->heap_base || va >= psz)
     return 0;
   va = PGROUNDDOWN(va);
   if (ismapped(pagetable, va)) {

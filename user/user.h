@@ -39,6 +39,7 @@ int atoi(const char *);
 int memcmp(const void *, const void *, uint);
 void *memcpy(void *, const void *, uint);
 char *sbrk(int);
+int aslrctl(int, uint64);
 char *sbrklazy(int);
 
 // printf.c

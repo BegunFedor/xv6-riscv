@@ -110,3 +110,17 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+// aslrctl(mode, seed): choose how exec() places the regions of new
+// processes (see kernel/aslr.h). mode < 0 keeps the mode, seed != 0
+// makes the sequence reproducible. Returns the mode, or -1 if invalid.
+uint64
+sys_aslrctl(void)
+{
+  int mode;
+  uint64 seed;
+
+  argint(0, &mode);
+  argaddr(1, &seed);
+  return aslr_ctl(mode, seed);
+}

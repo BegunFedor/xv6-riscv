@@ -159,9 +159,10 @@ freeproc(struct proc *p)
     kfree((void *)p->trapframe);
   p->trapframe = 0;
   if (p->pagetable)
-    proc_freepagetable(p->pagetable, p->sz);
+    proc_freepagetable(p->pagetable);
   p->pagetable = 0;
   p->sz = 0;
+  p->heap_base = 0;
   p->pid = 0;
   p->name[0] = 0;
   p->chan = 0;
@@ -188,7 +189,7 @@ proc_pagetable(struct proc *p)
   // to/from user space, so not PTE_U.
   if (mappages(pagetable, TRAMPOLINE, PGSIZE, (uint64)trampoline,
                PTE_R | PTE_X) < 0) {
-    uvmfree(pagetable, 0);
+    uvmfree(pagetable);
     return 0;
   }
 
@@ -197,7 +198,7 @@ proc_pagetable(struct proc *p)
   if (mappages(pagetable, TRAPFRAME, PGSIZE, (uint64)(p->trapframe),
                PTE_R | PTE_W) < 0) {
     uvmunmap(pagetable, TRAMPOLINE, 1, 0);
-    uvmfree(pagetable, 0);
+    uvmfree(pagetable);
     return 0;
   }
 
@@ -207,11 +208,12 @@ proc_pagetable(struct proc *p)
 // Free a process's page table, and free the
 // physical memory it refers to.
 void
-proc_freepagetable(pagetable_t pagetable, uint64 sz)
+proc_freepagetable(pagetable_t pagetable)
 {
+  // these two pages belong to the kernel, only the mapping is removed.
   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
   uvmunmap(pagetable, TRAPFRAME, 1, 0);
-  uvmfree(pagetable, sz);
+  uvmfree(pagetable);
 }
 
 // Set up first user process.
@@ -247,6 +249,11 @@ growproc(int n)
       return -1;
     }
   } else if (n < 0) {
+    // A break below the start of the heap would free the stack or the
+    // image, which lie below it: refuse. (A request that wraps around
+    // zero is ignored by uvmdealloc, as before.)
+    if (sz + n <= sz && sz + n < p->heap_base)
+      return -1;
     sz = uvmdealloc(p->pagetable, sz, sz + n);
   }
   p->sz = sz;
@@ -268,12 +275,13 @@ kfork(void)
   }
 
   // Copy user memory from parent to child.
-  if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
+  if (uvmcopy(p->pagetable, np->pagetable) < 0) {
     freeproc(np);
     release(&np->lock);
     return -1;
   }
   np->sz = p->sz;
+  np->heap_base = p->heap_base;
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);

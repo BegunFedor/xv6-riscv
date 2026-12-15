@@ -29,6 +29,7 @@ OBJS = \
   $K/kernelvec.o \
   $K/plic.o \
   $K/virtio_disk.o \
+  $K/aslr.o \
   $K/buddy.o \
   $K/list.o
 
@@ -105,8 +106,19 @@ tags: $(OBJS)
 
 ULIB = $U/ulib.o $U/usys.o $U/printf.o $U/umalloc.o
 
+# User programs are position independent: they are linked as ET_DYN
+# (-pie) and exec() loads them at a random address (see kernel/aslr.h).
+#   -fPIE            code that does not depend on where it is loaded
+#   -fvisibility=hidden, -mno-relax
+#                    keep every symbol local to the program and stop the
+#                    linker from rewriting code in ways that need a fixed
+#                    address
+#   --no-dynamic-linker
+#                    there is no loader program, the kernel does it all
+$U/%.o: CFLAGS += -fPIE -fvisibility=hidden -mno-relax
+
 _%: %.o $(ULIB) $U/user.ld
-	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ $< $(ULIB)
+	$(LD) $(LDFLAGS) -pie --no-dynamic-linker -T $U/user.ld -o $@ $< $(ULIB)
 	$(OBJDUMP) -S $@ > $*.asm
 	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $*.sym
 
@@ -115,6 +127,13 @@ $U/usys.S : $U/usys.pl
 
 $U/usys.o : $U/usys.S
 	$(CC) $(CFLAGS) -c -o $U/usys.o $U/usys.S
+
+# fixedprobe keeps fixed addresses (ET_EXEC, linked at 0x10000): the old
+# way, still supported by exec().
+$U/_fixedprobe: $U/fixedprobe.o $(ULIB) $U/fixed.ld
+	$(LD) $(LDFLAGS) -T $U/fixed.ld -o $@ $< $(ULIB)
+	$(OBJDUMP) -S $@ > $U/fixedprobe.asm
+	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $U/fixedprobe.sym
 
 $U/_forktest: $U/forktest.o $(ULIB)
 	# forktest has less library code linked in - needs to be small
@@ -167,6 +186,10 @@ UPROGS=\
 	$U/_alloctest\
 	$U/_cowtest\
 	$U/_lazytests\
+	$U/_aslrprobe\
+	$U/_aslrctl\
+	$U/_aslrtest\
+	$U/_fixedprobe\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
