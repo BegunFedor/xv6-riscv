@@ -211,7 +211,7 @@ static void
 test_placement(void)
 {
   int f = failures;
-  struct sample base, s;
+  struct sample base = {0}, s = {0};
   uint64 maxi = (1UL << ASLR_IMAGE_BITS) - 1;
   uint64 maxs = (1UL << ASLR_STACK_BITS) - 1;
   uint64 maxh = (1UL << ASLR_HEAP_BITS) - 1;
@@ -279,8 +279,8 @@ static void
 test_random(void)
 {
   int f = failures;
-  struct sample s, first;
-  uint64 code[NSAMPLE], stack[NSAMPLE], heap[NSAMPLE];
+  struct sample s = {0}, first = {0};
+  uint64 code[NSAMPLE] = {0}, stack[NSAMPLE] = {0}, heap[NSAMPLE] = {0};
 
   aslrctl(1, 0);
   for (int i = 0; i < NSAMPLE; i++) {
@@ -329,7 +329,7 @@ static void
 test_seed(void)
 {
   int f = failures;
-  struct sample a[8], b[8], c[8];
+  struct sample a[8] = {{0}}, b[8] = {{0}}, c[8] = {{0}};
 
   aslrctl(1, 12345);
   for (int i = 0; i < 8; i++)
@@ -361,8 +361,8 @@ static void
 test_fixed(void)
 {
   int f = failures;
-  struct sample s, first;
-  uint64 stack[16], heap[16];
+  struct sample s = {0}, first = {0};
+  uint64 stack[16] = {0}, heap[16] = {0};
 
   aslrctl(1, 0);
   for (int i = 0; i < 16; i++) {
